@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Dict, List, Tuple
 from urllib.parse import urlsplit, urlunsplit
 import aiohttp
@@ -13,7 +15,7 @@ import time
 from .requests import generation_submission
 from ..media.collection import bounded_results, decode_result_base64
 from ..http import sanitized_log_args, sanitize_provider_text
-from ..media.images import detect_image_dimensions, detect_mime_type, validate_image_bytes
+from ..media.images import MAX_IMAGE_BYTES, detect_image_dimensions, detect_mime_type, validate_image_bytes
 from ..media.downloads import download_image
 from ...domain.errors import ProviderError, ProviderOutcomeUnknown, ProviderRequestError
 from ..http import HttpProxySettings, read_response_json, read_response_text
@@ -30,6 +32,29 @@ from ...domain.models.rinkoai_profiles import (
     is_rinkoai_host,
     is_rinkoai_nai_model,
 )
+
+
+COMIC_MODEL = "gpt-image-2.6-sunburst"
+comic_job_id: ContextVar[str] = ContextVar('comic_job_id', default='')
+comic_submission_eligible: ContextVar[bool] = ContextVar('comic_submission_eligible', default=False)
+
+
+def get_comic_job(record) -> str:
+    if not record or record.stream_id:
+        return ""
+    submission = record.submission or {}
+    if submission.get("origin") != "plugin":
+        return ""
+    match = re.fullmatch(r"comic-4k-([0-9a-f]{32})", submission.get("request_id") or "")
+    return match.group(1) if match else ""
+
+@contextmanager
+def comic_job_scope(record):
+    token = comic_job_id.set(get_comic_job(record))
+    try:
+        yield
+    finally:
+        comic_job_id.reset(token)
 
 
 class OpenAIRequestError(ProviderRequestError):
@@ -122,10 +147,11 @@ class OpenaiImage:
                         "New API Chat Completion",
                     )
                 else:
-                    response = await self._post_json(
-                        url=self._build_api_url("images/generations"),
-                        payload=self._build_images_generation_payload(prompt=prompt, model=model, n=n),
-                    )
+                    with self._comic_submission_scope(model):
+                        response = await self._post_json(
+                            url=self._build_api_url("images/generations"),
+                            payload=self._build_images_generation_payload(prompt=prompt, model=model, n=n),
+                        )
                     images = await self._extract_images_auto(response)
                 self._remember_auto_mode(model, "draw", mode)
                 return images
@@ -168,13 +194,14 @@ class OpenaiImage:
                         "New API Chat Completion",
                     )
                 else:
-                    response = await self._post_edit_form_with_fallback(
-                        url=self._build_api_url("images/edits"),
-                        model=model,
-                        prompt=prompt,
-                        image_bytes_list=image_bytes_list,
-                        n=n,
-                    )
+                    with self._comic_submission_scope(model):
+                        response = await self._post_edit_form_with_fallback(
+                            url=self._build_api_url("images/edits"),
+                            model=model,
+                            prompt=prompt,
+                            image_bytes_list=image_bytes_list,
+                            n=n,
+                        )
                     images = await self._extract_images_auto(response)
                 self._remember_auto_mode(model, "edit_image", mode)
                 return images
@@ -351,7 +378,53 @@ class OpenaiImage:
         headers = {"Authorization": f"Bearer {self.api_key}"}
         if with_json_content_type:
             headers["Content-Type"] = "application/json"
+        if self._has_comic_submission():
+            headers["X-MaiBot-Comic-Job"] = comic_job_id.get()
         return headers
+
+    def _comic_gateway_enabled(self) -> bool:
+        return self.base_url in ('http://127.0.0.1:8791/v1', 'http://localhost:8791/v1')
+
+    @contextmanager
+    def _comic_submission_scope(self, model: str):
+        eligible = (
+            model.strip() == COMIC_MODEL
+            and self.compatibility_mode in {"auto", "images_api"}
+            and self._comic_gateway_enabled()
+        )
+        token = comic_submission_eligible.set(eligible)
+        try:
+            yield
+        finally:
+            comic_submission_eligible.reset(token)
+
+    def _has_comic_submission(self) -> bool:
+        return bool(comic_job_id.get() and comic_submission_eligible.get())
+
+    async def fetch_comic(self, job_id: str):
+        """Read one durable comic job without ever submitting a replacement."""
+        if not re.fullmatch(r'[0-9a-fA-F]{32}', job_id or ''):
+            return 404, b''
+        if not self._comic_gateway_enabled():
+            return 404, b''
+        url = self._build_api_url('/comic-tasks/' + job_id)
+        timeout = aiohttp.ClientTimeout(total=15)
+        headers = self._build_headers()
+        async with aiohttp.ClientSession(timeout=timeout, trust_env=False) as session:
+            async with session.get(url, headers=headers, allow_redirects=False) as response:
+                if response.status != 200:
+                    return response.status, b''
+                content_length = response.content_length
+                if content_length is not None and content_length > MAX_IMAGE_BYTES:
+                    raise ValueError(f'comic image exceeds {MAX_IMAGE_BYTES} bytes')
+                chunks = []
+                total = 0
+                async for chunk in response.content.iter_chunked(64 * 1024):
+                    total += len(chunk)
+                    if total > MAX_IMAGE_BYTES:
+                        raise ValueError(f'comic image exceeds {MAX_IMAGE_BYTES} bytes')
+                    chunks.append(chunk)
+                return 200, b''.join(chunks)
 
     def _resolve_generation_modes(self, model: str) -> list[str]:
         """选择文生图接口；自动模式不轮流调用多个付费端点。"""
@@ -555,6 +628,10 @@ class OpenaiImage:
     ) -> OpenAIRequestError:
         """保留 HTTP 状态、参数错误与业务码，所有诊断先脱敏。"""
 
+        comic_submission = self._has_comic_submission()
+        if comic_submission and (response.status in {202, 409} or response.status >= 500):
+            # 漫画作业可能已受理或已在上游生成；任何后续提交都可能重复计费。
+            raise ProviderOutcomeUnknown('4K 漫画提交结果不确定，未自动重试或切换模型')
         raw_text = await read_response_text(response, max_bytes=64 * 1024)
         code, param, message = "", "", raw_text
         request_id = response.headers.get("x-request-id", "unknown")
@@ -584,7 +661,7 @@ class OpenaiImage:
             self._sanitize_text(request_id),
             message,
         )
-        return OpenAIRequestError(
+        failure = OpenAIRequestError(
             response.status,
             code,
             param,
@@ -592,6 +669,18 @@ class OpenaiImage:
             request_id=self._sanitize_text(request_id),
             duration=duration,
         )
+        if comic_submission:
+            self._disable_comic_resubmission(failure)
+        return failure
+
+    @staticmethod
+    def _disable_comic_resubmission(failure: OpenAIRequestError) -> None:
+        """明确拒绝也必须终止，不能触发重试、端点切换或备选模型生成。"""
+
+        failure.retryable = False
+        failure.allow_fallback = False
+        failure.outcome_unknown = False
+        failure.can_retry_endpoint = False
 
     async def _post_edit_form_with_fallback(
         self,
@@ -670,6 +759,8 @@ class OpenaiImage:
                     return await self._post_form(url=url, form=form)
                 except OpenAIRequestError as exc:
                     last_error = exc
+                    if self._has_comic_submission():
+                        raise
                     # 只针对明确标记的参数校验错误调整表单；不能因鉴权、
                     # 额度或服务错误重发，更不能默默丢掉多图中的部分源图。
                     if exc.status in {400, 422} and exc.param == "size":
@@ -930,7 +1021,7 @@ class OpenaiImage:
             message = error.get("message") or "上游未提供错误说明"
         else:
             code, message = "unknown", error
-        raise OpenAIRequestError(
+        failure = OpenAIRequestError(
             400,
             self._sanitize_text(code),
             "",
@@ -938,6 +1029,9 @@ class OpenaiImage:
             f"code={self._sanitize_text(code)} message={self._sanitize_text(message)} "
             f"request_id={self._sanitize_text(response.get('request_id') or response.get('id') or 'unknown')}",
         )
+        if self._has_comic_submission():
+            self._disable_comic_resubmission(failure)
+        raise failure
 
     def _sanitize_text(self, value: Any) -> str:
         """错误诊断不得包含凭证、图片数据或签名 URL。"""

@@ -7,6 +7,7 @@ import json
 import re
 
 from ...domain.task_errors import TaskRequestError, task_error
+from ..drawing.comic_recovery import comic_job_id, is_recoverable_comic
 from .tasks import WorkspaceTaskService, validate_task_id
 
 
@@ -102,6 +103,24 @@ class IntegrationTaskService:
             detail = await self.tasks.detail(task_id)
         except ValueError as exc:
             return self.error_response(exc)
+        service = self.tasks.get_service()
+        comic_transfer = bool(comic_job_id(record)) and service.is_comic_task_route(record)
+        if comic_transfer and is_recoverable_comic(record):
+            started = service.start_comic_recovery(task_id)
+            comic_transfer = started or service.owns_comic_recovery(task_id)
+            if comic_transfer:
+                return {
+                    **detail,
+                    "status": "running",
+                    "images": [],
+                    "error": None,
+                    "request_id": record.submission.get("request_id", ""),
+                    "retry_after_ms": 3000,
+                    "generation_completed": False,
+                    "results_readable": False,
+                    "comic_transfer": True,
+                    "delivery": {"requested": False, "status": "not_requested", "sent_count": 0},
+                }
         status, error = public_status(detail["status"], detail["error"]), detail["error"]
         if error is None and status in {"failed", "rejected"}:
             error = task_error("MODERATION_REJECTED" if status == "rejected" else "EXECUTION_FAILED", detail["message"])
@@ -141,6 +160,7 @@ class IntegrationTaskService:
             or detail["generated_count"] > 0
             or detail["result_count"] > 0,
             "results_readable": bool(images),
+            "comic_transfer": comic_transfer,
             "delivery": {"requested": requested, "status": delivery, "sent_count": detail["sent_count"]},
         }
 

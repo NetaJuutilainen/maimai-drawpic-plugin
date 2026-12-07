@@ -13,6 +13,7 @@ from .attempts import RequestAttemptRunnerMixin
 from .prompts import PromptReviewMixin
 from .planning import RequestPlanningMixin
 from .execution import ImageExecutionMixin
+from .comic_recovery import ComicRecoveryMixin
 from .queries import TaskQueryMixin
 from .admission import persist_submission, tracked_submission, wait_for_admission
 from ...domain.task_errors import task_error
@@ -20,7 +21,8 @@ from ..references.service import ReferencePreparation
 
 
 class DrawService(
-    RequestAttemptRunnerMixin, PromptReviewMixin, RequestPlanningMixin, ImageExecutionMixin, TaskQueryMixin
+    RequestAttemptRunnerMixin, PromptReviewMixin, RequestPlanningMixin, ImageExecutionMixin, TaskQueryMixin,
+    ComicRecoveryMixin,
 ):
     """协调平台路由与绘图任务所需的独立职责。"""
 
@@ -120,6 +122,8 @@ class DrawService(
         self._submissions: dict[asyncio.Task[Any], int] = {}
         self._started_task_ids: set[str] = set()
         self._settlement_tasks: set[asyncio.Task[Any]] = set()
+        self._comic_recoveries: dict[str, asyncio.Task[Any]] = {}
+        self._comic_cooldowns: dict[str, float] = {}
         self._admission_closed = False
 
     @property

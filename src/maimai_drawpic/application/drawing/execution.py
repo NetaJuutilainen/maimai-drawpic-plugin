@@ -3,6 +3,7 @@ import asyncio
 import inspect
 
 from ..chat import ImageDeliveryError, ImageDeliveryUnconfirmedError
+from ...infrastructure.providers.openai import comic_job_scope
 from ...infrastructure.storage.retention import CacheCapacityError
 from ...domain.errors import ProviderError
 from ...domain.task_errors import TaskRequestError, delivery_unconfirmed_message, provider_task_error, task_error
@@ -157,24 +158,25 @@ class ImageExecutionMixin:
                 provider=primary_attempt.provider_name,
             )
 
-            image_bytes_list, successful_attempt, attempt_errors = await self._execute_request_plan(
-                primary_attempt=primary_attempt,
-                primary_model=resolved_model,
-                prompt=prompt,
-                task_id=task_id,
-                task_type=task_type,
-                openai_compatibility_mode=openai_compatibility_mode,
-                novelai_mode=novelai_mode,
-                novelai_artist_tags=novelai_artist_tags,
-                source_image_bytes_list=normalized_source_images,
-                source_image_urls=normalized_source_urls,
-                matched_message_id=matched_message_id,
-                request_negative_prompt=request_negative_prompt,
-                style_negative_prompt_template=style_negative_prompt_template,
-                strict_reference_inputs=strict_reference_inputs,
-                validate_reference_usage=(reference_preparation.validate_self_reference_usage
-                                          if reference_preparation is not None else None),
-            )
+            with comic_job_scope(self.task_store.get_task(task_id)):
+                image_bytes_list, successful_attempt, attempt_errors = await self._execute_request_plan(
+                    primary_attempt=primary_attempt,
+                    primary_model=resolved_model,
+                    prompt=prompt,
+                    task_id=task_id,
+                    task_type=task_type,
+                    openai_compatibility_mode=openai_compatibility_mode,
+                    novelai_mode=novelai_mode,
+                    novelai_artist_tags=novelai_artist_tags,
+                    source_image_bytes_list=normalized_source_images,
+                    source_image_urls=normalized_source_urls,
+                    matched_message_id=matched_message_id,
+                    request_negative_prompt=request_negative_prompt,
+                    style_negative_prompt_template=style_negative_prompt_template,
+                    strict_reference_inputs=strict_reference_inputs,
+                    validate_reference_usage=(reference_preparation.validate_self_reference_usage
+                                              if reference_preparation is not None else None),
+                )
 
             if successful_attempt is None:
                 failure_message = "；".join(attempt_errors) if attempt_errors else "图片平台没有返回任何图片结果"

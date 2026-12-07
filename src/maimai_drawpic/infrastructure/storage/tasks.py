@@ -15,6 +15,9 @@ from ..http import sanitize_provider_text
 from ...domain.task_errors import delivery_unconfirmed_message
 
 
+_ERROR_UNSET = object()
+
+
 DrawTaskStatus = Literal["pending", "running", "completed", "failed", "rejected"]
 DrawTaskType = Literal["draw", "edit_image"]
 
@@ -306,7 +309,7 @@ class DrawTaskStore:
         model: str | None = None,
         provider: str | None = None,
         result_count: int | None = None,
-        error: Optional[Dict[str, Any]] = None,
+        error: Optional[Dict[str, Any]] | object = _ERROR_UNSET,
         generated_count: Optional[int] = None,
         expected_delivery_count: Optional[int] = None,
         delivery_unconfirmed: Optional[bool] = None,
@@ -329,8 +332,12 @@ class DrawTaskStore:
             if task_type not in {"draw", "edit_image"} or record.generated_count and task_type != record.task_type:
                 raise ValueError("任务模式只能在生成前确定")
             record.task_type = task_type
-        if error is not None:
-            record.error = {**error, "message": self.sanitize_message(error["message"])}
+        if error is not _ERROR_UNSET:
+            record.error = (
+                None
+                if error is None
+                else {**error, "message": self.sanitize_message(error["message"])}
+            )
         if result_count is not None:
             record.result_count = result_count
         if generated_count is not None:

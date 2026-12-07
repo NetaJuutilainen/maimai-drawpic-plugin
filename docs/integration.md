@@ -285,6 +285,7 @@ async def query_task(ctx, task_id):
 | --- | --- |
 | `task_id` / `request_id` | 持久句柄与原请求键；失败恢复时继续保留 |
 | `status` | `pending/running/completed/failed/rejected/unconfirmed/cancelled` |
+| `comic_transfer` | 是否为已确认的本机 4K 漫画恢复任务；普通任务为 false |
 | `task_type` / `model` / `provider` | 实际模式与已解析的完整模型/提供商 |
 | `message` / `error` | 脱敏说明与结构化错误；成功无业务错误时 error 为 null |
 | `retry_after_ms` | pending/running 时当前为 3000，其余为 0；用于合理轮询 |
@@ -295,6 +296,8 @@ async def query_task(ctx, task_id):
 | `created_at` / `updated_at` | 任务创建与更新时刻 |
 
 `delivery.status` 为 `not_requested/pending/sent/partial/failed/unconfirmed`。生成成功、结果可读、消息发送成功是三个不同事实：例如 `generation_completed=true` 但 `results_readable=false` 可能是缓存失败/过期；`completed` 也不能证明全部消息已发送。
+
+`comic_transfer=true` 表示任务匹配本机 OpenAI Images API、指定漫画模型及原任务查询路由，调用方应继续查询同一个 `task_id`。漫画原图尚在后台取回时会返回 `status="running"`、`retry_after_ms=3000` 和 `error=null`，不会重新提交付费生成请求；任务完成或失败后该标志仍用于识别原任务。
 
 图片已生成、发送回执未知时，任务结束，返回 `status="completed"`、`generation_completed=true`、`delivery.status="unconfirmed"` 和诊断码 `DELIVERY_UNCONFIRMED`。`delivery.sent_count` 仅统计已获回执的图片，零张也可能实际送达。调用方应提示「图片已生成，送达状态未确认」，按 `results_readable` 决定是否读取原任务的图片，并避免自动重画或补发。
 
