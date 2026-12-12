@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, List, Optional, Set
 import base64
 import json
 import re
+import shutil
 
 from ...domain.task_errors import TaskRequestError
 from ..media.images import check_image_dimensions, stored_image_format
@@ -62,7 +63,7 @@ class ImageResultStore:
                     image.thumbnail((max(1, image.width * 3 // 4), max(1, image.height * 3 // 4)))
 
     @synchronized
-    def save(self, task_id: str, images: List[bytes]) -> int:
+    def save(self, task_id: str, images: List[bytes], *, recover_partial: bool = False) -> int:
         # 先压缩并计算精确占用，再为整个任务预留容量，避免估算导致误清理或超限。
         validate_result_images(images)
         prepared = []
@@ -74,6 +75,9 @@ class ImageResultStore:
             {task_id} | (self.protected_tasks() if self.protected_tasks is not None else set()), incoming
         )
         directory = self._directory(task_id)
+        if recover_partial and directory.exists() and not (directory / "manifest.json").exists():
+            # Manifest is written last; without it the directory is an abandoned partial save.
+            shutil.rmtree(directory)
         directory.mkdir(parents=True, exist_ok=False)
         records = []
         for index, (extension, raw, thumb, preview) in enumerate(prepared):

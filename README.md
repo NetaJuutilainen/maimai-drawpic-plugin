@@ -45,6 +45,12 @@
 
 ## 🔗 相关联动插件
 
+### 🌙 [群聊每日分析 v1.7.1](https://github.com/NetaJuutilainen/Maibot_plugin_qq_group_daily_analysis)
+
+**联动范围：** 本插件为群聊每日分析提供 4K 漫画原图恢复。待取图任务通过原请求标识查询本机生图垫层，原图完成读取、校验、审核和落盘后，由群聊每日分析继续沿用日报的存档与群发流程。
+
+**环境依赖：** 需要群聊每日分析 v1.7.1 和支持原任务查询、分块续传及请求标识的本机生图垫层。该协议只用于经确认的本机 OpenAI Images API 漫画任务和指定漫画模型，其他模型与普通聊天补全请求保持原流程。
+
 ### 🌾 [麦生活](https://github.com/octmicy/Mai_life/tree/main)
 
 **作者：**[octmicy](https://github.com/octmicy)

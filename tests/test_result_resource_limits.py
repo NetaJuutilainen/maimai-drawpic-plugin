@@ -28,6 +28,18 @@ def test_original_storage_rejects_mislabeled_images_before_writing(tmp_path):
     assert not gallery.index.exists() and not results.images("a" * 12)
 
 
+def test_partial_result_recovery_requires_explicit_opt_in(tmp_path):
+    results = module('infrastructure.storage.results').ImageResultStore(tmp_path)
+    identifier = "c" * 12
+    partial = results.root / identifier
+    partial.mkdir(parents=True)
+    with pytest.raises(FileExistsError):
+        results.save(identifier, [image_bytes()])
+    assert partial.exists() and not (partial / "manifest.json").exists()
+    assert results.save(identifier, [image_bytes()], recover_partial=True) == 1
+    assert len(results.images(identifier)) == 1
+
+
 def test_original_chunk_reports_truncated_cache(tmp_path):
     results = module('infrastructure.storage.results').ImageResultStore(tmp_path)
     identifier = "a" * 12
